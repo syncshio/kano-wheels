@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+dist-wheels/
+dist-simple/
+prev/
+*.whl

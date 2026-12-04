@@ -35,7 +35,7 @@
 
 ## 安全与可验证性
 
-- **无需 GPU 机器**：全部在 GitHub 官方托管的 `windows-latest` 与 `ubuntu-22.04`（保证 `glibc 2.35+` 广泛兼容）上通过官方 CUDA Toolkit 交叉编译，显式设置 `TORCH_CUDA_ARCH_LIST` 覆盖 RTX 30 / 40 / 50 系显卡，并限制 `MAX_JOBS=2` 防止编译内存溢出。
+- **无需 GPU 机器**：全部在 GitHub 官方托管的 `windows-2022`（VS 2022 工具链）与 `ubuntu-22.04`（GCC 12 + `glibc 2.35+` 广泛兼容）上通过官方 CUDA Toolkit 交叉编译，显式设置架构列表覆盖 RTX 30 / 40 / 50 系显卡，并限制并行度与配置交换空间防止编译内存溢出。
 - **SLSA 构建溯源证明**：工作流集成 `actions/attest-build-provenance@v2`，每个 `.whl` 均可使用 `gh attestation verify <file.whl> --owner syncshio` 验证由 GitHub Actions 从公开源码构建。
 - **SHA-256 强校验**：`scripts/generate-manifest.mjs` 为所有资产计算 SHA-256 并写入 `manifest.json` 与 PEP 503 `simple/` 索引，`uv pip install` 下载时自动核验哈希。
 

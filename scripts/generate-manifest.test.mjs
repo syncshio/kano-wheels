@@ -18,20 +18,29 @@ test('parseWheelFilename extracts ABI, PyTorch, and CUDA tags accurately', () =>
   })
 
   assert.deepEqual(
-    parseWheelFilename(
-      'flash_attn-2.7.4.post1+cu130torch2.14-cp313-cp313-manylinux_2_28_x86_64.whl'
-    ),
+    parseWheelFilename('flash_attn-2.8.3+cu130torch2.14-cp313-cp313-manylinux_2_28_x86_64.whl'),
     {
       pkg: 'flash-attn',
-      version: '2.7.4.post1',
+      version: '2.8.3',
       os: 'linux',
       arch: 'amd64',
       python: 'cp313',
       torch: '2.14',
       cuda: 'cu130',
-      filename: 'flash_attn-2.7.4.post1+cu130torch2.14-cp313-cp313-manylinux_2_28_x86_64.whl'
+      filename: 'flash_attn-2.8.3+cu130torch2.14-cp313-cp313-manylinux_2_28_x86_64.whl'
     }
   )
+
+  assert.deepEqual(parseWheelFilename('nunchaku-1.3.0+cu12.6torch2.14-cp313-cp313-win_amd64.whl'), {
+    pkg: 'nunchaku',
+    version: '1.3.0',
+    os: 'windows',
+    arch: 'amd64',
+    python: 'cp313',
+    torch: '2.14',
+    cuda: 'cu126',
+    filename: 'nunchaku-1.3.0+cu12.6torch2.14-cp313-cp313-win_amd64.whl'
+  })
 })
 
 test('generateManifestFromDir merges previous manifest, computes sha256, and writes PEP 503 index', async () => {

@@ -44,7 +44,7 @@ export function parseWheelFilename(filename) {
   const pkg = normalizePkgName(parts[0])
 
   const [baseVersion, localPart = ''] = rawVersion.split('+', 2)
-  const cuMatch = /cu\d+/i.exec(localPart)
+  const cuMatch = /cu(\d+(?:\.\d+)?)/i.exec(localPart)
   const torchMatch = /torch(\d+\.\d+)/i.exec(localPart)
 
   const { os, arch } = parsePlatformTag(platSegment)
@@ -57,7 +57,7 @@ export function parseWheelFilename(filename) {
     arch,
     python,
     torch: torchMatch ? torchMatch[1] : '*',
-    cuda: cuMatch ? cuMatch[0].toLowerCase() : '*',
+    cuda: cuMatch ? `cu${cuMatch[1].replace(/\./g, '')}`.toLowerCase() : '*',
     filename
   }
 }
