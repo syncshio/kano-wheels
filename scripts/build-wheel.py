@@ -19,6 +19,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import zipfile
@@ -28,7 +29,7 @@ from pathlib import Path
 UPSTREAM_REPOS: dict[str, tuple[str, str]] = {
     "insightface": ("https://github.com/deepinsight/insightface.git", "master"),
     "sageattention": ("https://github.com/woct0rdho/SageAttention.git", "main"),
-    "flash-attn": ("https://github.com/Dao-AILab/flash-attention.git", "v2.8.3"),
+    "flash-attn": ("https://github.com/Dao-AILab/flash-attention.git", "main"),
     "nunchaku": ("https://github.com/nunchux-ai/nunchaku.git", "main"),
 }
 
@@ -74,6 +75,20 @@ def run(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = No
     subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=env, check=True)
 
 
+def force_rmtree(path: Path) -> None:
+    if not path.exists():
+        return
+
+    def _on_rm_error(func, target, _exc_info):
+        try:
+            os.chmod(target, stat.S_IWRITE)
+            func(target)
+        except OSError:
+            pass
+
+    shutil.rmtree(path, onerror=_on_rm_error)
+
+
 def create_short_work_dir() -> Path:
     """
     Uses a short root directory on Windows (e.g. D:\\w\\<pid>) so deep CUDA/CUTLASS
@@ -86,7 +101,7 @@ def create_short_work_dir() -> Path:
         base = Path("/tmp/kw")
     work_dir = base / str(pid)
     if work_dir.exists():
-        shutil.rmtree(work_dir, ignore_errors=True)
+        force_rmtree(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
     return work_dir
 
@@ -215,13 +230,13 @@ def clone_source(package: str, repo_url: str, git_ref: str, src_root: Path, env:
         run([*git_base, "checkout", git_ref], cwd=src_root, env=env)
 
     if package == "flash-attn":
-        # FlashAttention CUDA only needs CUTLASS headers; skip AMD ROCm composable_kernel & aiter
+        # FlashAttention main CUDA path only needs CUTLASS headers; skip ROCm submodules
         run(
             [*git_base, "submodule", "update", "--init", "--depth", "1", "csrc/cutlass"],
             cwd=src_root,
             env=env,
         )
-        shutil.rmtree(src_root / ".git", ignore_errors=True)
+        force_rmtree(src_root / ".git")
         return
 
     try:
@@ -375,7 +390,7 @@ def main() -> None:
             shutil.copy2(whl, dest)
             print(f"Built wheel ready: {dest}", flush=True)
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        force_rmtree(work_dir)
 
 
 if __name__ == "__main__":
