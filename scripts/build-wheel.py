@@ -355,6 +355,9 @@ def main() -> None:
             elif args.package == "nunchaku":
                 env["NUNCHAKU_INSTALL_MODE"] = "ALL"
                 env["NUNCHAKU_BUILD_WHEELS"] = "1"
+                # nunchaku setup.py already passes --threads=len(sm_targets) (4-6) per nvcc;
+                # cap outer Ninja jobs to 1 so 6-target cu130 builds do not exceed runner RAM.
+                env["MAX_JOBS"] = "1"
 
         src_root = work_dir / "s"
         clone_source(args.package, repo_url, git_ref, src_root, env)
