@@ -1,0 +1,191 @@
+name: Build and Release Precompiled Wheels
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to publish/update (e.g. v2026.12.04)'
+        required: true
+        default: 'v2026.12.04'
+      packages:
+        description: 'Comma-separated packages (all or subset of insightface,sageattention,flash-attn,nunchaku)'
+        required: true
+        default: 'all'
+      torch_version:
+        description: 'Base PyTorch version for CUDA extensions'
+        required: true
+        default: '2.14.0'
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.matrix.outputs.release_tag }}
+      insightface_matrix: ${{ steps.matrix.outputs.insightface_matrix }}
+      cuda_matrix: ${{ steps.matrix.outputs.cuda_matrix }}
+    steps:
+      - name: Compute build matrix
+        id: matrix
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
+          PKGS="${{ github.event.inputs.packages || 'all' }}"
+          TORCH_VER="${{ github.event.inputs.torch_version || '2.14.0' }}"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          node -e '
+            const raw = process.argv[1];
+            const torchVer = process.argv[2];
+            const selected = raw === "all"
+              ? ["insightface", "sageattention", "flash-attn", "nunchaku"]
+              : raw.split(",").map(s => s.trim()).filter(Boolean);
+
+            const insight = selected.includes("insightface")
+              ? ["3.10", "3.11", "3.12", "3.13"].map(py => ({ python: py }))
+              : [];
+
+            const cudaPkgs = selected.filter(p => p !== "insightface");
+            const cudaMatrix = [];
+            for (const pkg of cudaPkgs) {
+              for (const target of [
+                { os: "windows-latest", platform: "windows" },
+                { os: "ubuntu-22.04", platform: "linux" }
+              ]) {
+                for (const py of ["3.12", "3.13"]) {
+                  for (const cuda of [
+                    { tag: "cu126", toolkit: "12.6.3" },
+                    { tag: "cu130", toolkit: "13.0.0" }
+                  ]) {
+                    cudaMatrix.push({
+                      pkg,
+                      os: target.os,
+                      python: py,
+                      torch: torchVer,
+                      cuda_tag: cuda.tag,
+                      cuda_toolkit: cuda.toolkit
+                    });
+                  }
+                }
+              }
+            }
+
+            const fs = require("fs");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `insightface_matrix=${JSON.stringify(insight)}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `cuda_matrix=${JSON.stringify(cudaMatrix)}\n`);
+          ' "$PKGS" "$TORCH_VER"
+
+  build-insightface:
+    needs: plan
+    if: ${{ needs.plan.outputs.insightface_matrix != '[]' }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.insightface_matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build InsightFace wheel
+        run: python scripts/build-wheel.py --package insightface --output-dir dist-wheels
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whl-insightface-win-py${{ matrix.python }}
+          path: dist-wheels/*.whl
+
+  build-cuda-extensions:
+    needs: plan
+    if: ${{ needs.plan.outputs.cuda_matrix != '[]' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.cuda_matrix) }}
+    steps:
+      - name: Free runner disk space (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Install CUDA Toolkit ${{ matrix.cuda_toolkit }}
+        uses: Jimver/cuda-toolkit@v0.2.22
+        with:
+          cuda: ${{ matrix.cuda_toolkit }}
+          sub-packages: '["nvcc", "cudart", "cublas", "curand", "cusparse", "cusolver", "nvtx"]'
+      - name: Build ${{ matrix.pkg }} wheel
+        run: >
+          python scripts/build-wheel.py
+          --package ${{ matrix.pkg }}
+          --torch-version ${{ matrix.torch }}
+          --cuda-tag ${{ matrix.cuda_tag }}
+          --max-jobs 2
+          --output-dir dist-wheels
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whl-${{ matrix.pkg }}-${{ matrix.os }}-py${{ matrix.python }}-${{ matrix.cuda_tag }}
+          path: dist-wheels/*.whl
+
+  publish-release:
+    needs: [plan, build-insightface, build-cuda-extensions]
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Download built wheel artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: whl-*
+          path: dist-wheels
+          merge-multiple: true
+      - name: Fetch previous manifest.json for incremental merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p prev
+          gh release download "${{ needs.plan.outputs.release_tag }}" -p "manifest.json" -D prev 2>/dev/null || \
+          gh release download --pattern "manifest.json" -D prev 2>/dev/null || true
+      - name: Generate manifest.json and PEP 503 index
+        run: |
+          node scripts/generate-manifest.mjs \
+            --wheels-dir dist-wheels \
+            --release-tag "${{ needs.plan.outputs.release_tag }}" \
+            --repo-url "https://github.com/${{ github.repository }}" \
+            --base-manifest prev/manifest.json \
+            --output dist-wheels/manifest.json \
+            --simple-dir dist-simple
+      - name: Generate SLSA build provenance attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist-wheels/*.whl'
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ needs.plan.outputs.release_tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-wheels/*.whl dist-wheels/manifest.json --clobber
+          else
+            gh release create "$TAG" dist-wheels/*.whl dist-wheels/manifest.json \
+              --title "Kano Precompiled Wheels ${TAG}" \
+              --notes "Automated SLSA-attested precompiled AI accelerator wheels and manifest.json."
+          fi
